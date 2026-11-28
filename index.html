@@ -7,15 +7,13 @@
   <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
   <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
   <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
-  <!-- Polyfill oficial de Google para usar Serial por WebUSB en Chrome Android -->
-  <script src="https://jsdelivr.net"></script>
   <style>
     body { font-family: Arial, sans-serif; background: #121212; color: #fff; text-align: center; padding: 15px; margin: 0; }
     video { display: none; }
     canvas { width: 100%; max-width: 380px; border-radius: 12px; border: 2px solid #00e676; margin-top: 10px; }
     .caja { background: #1e1e1e; padding: 15px; border-radius: 10px; margin-top: 15px; }
     #palabra { font-size: 26px; font-weight: bold; color: #00e676; letter-spacing: 2px; min-height: 32px; margin-top: 8px; }
-    button { background: #00e676; color: #000; border: none; padding: 12px 18px; font-size: 15px; font-weight: bold; border-radius: 8px; margin: 5px; }
+    button { background: #00e676; color: #000; border: none; padding: 14px 20px; font-size: 16px; font-weight: bold; border-radius: 8px; margin: 5px; cursor: pointer; }
     button.rojo { background: #ff5252; color: #fff; }
   </style>
 </head>
@@ -36,36 +34,77 @@
   </div>
 
 <script>
-  let port, writer;
+  let usbDevice = null;
+  let endpointOut = 2;
   let textoTotal = "";
   let candidata = "";
   let inicioTiempo = 0;
   const ESPERA_MS = 1200;
 
-  // Usa WebSerial nativo si es PC, o WebUSB Polyfill si es Chrome Android
-  const serialAPI = window.WebSerialPolyfill.serial;
-
-
+  // Conexión directa WebUSB nativa de Chrome Android
   document.getElementById('btnOTG').addEventListener('click', async () => {
     try {
-      if (!serialAPI) {
-        alert("Tu navegador no soporta USB OTG. Usa Google Chrome actualizado.");
+      if (!navigator.usb) {
+        alert("Tu navegador no soporta WebUSB. Abre este enlace en Google Chrome.");
         return;
       }
-      // Pide permiso para cualquier dispositivo USB conectado por OTG
-      port = await serialAPI.requestPort();
-      await port.open({ baudRate: 9600 });
-      writer = port.writable.getWriter();
-      alert("¡Arduino Uno conectado por OTG!");
-    } catch (e) {
-      alert("Error OTG: " + e.message);
+
+      // Busca placas Arduino originales (0x2341) y clones con chip CH340 (0x1A86) o CP2102 (0x10C4)
+      usbDevice = await navigator.usb.requestDevice({
+        filters: [
+          { vendorId: 0x2341 }, // Arduino oficial
+          { vendorId: 0x1A86 }, // Chip CH340 (Clones)
+          { vendorId: 0x10C4 }, // Chip CP2102
+          { vendorId: 0x0403 }  // Chip FTDI
+        ]
+      });
+
+      await usbDevice.open();
+      if (usbDevice.configuration === null) {
+        await usbDevice.selectConfiguration(1);
+      }
+
+      // Busca la interfaz y el canal de salida de datos hacia el Arduino
+      const interfaces = usbDevice.configuration.interfaces;
+      let ifaceNum = 0;
+      for (let iface of interfaces) {
+        for (let alt of iface.alternates) {
+          for (let ep of alt.endpoints) {
+            if (ep.direction === 'out' && ep.type === 'bulk') {
+              ifaceNum = iface.interfaceNumber;
+              endpointOut = ep.endpointNumber;
+            }
+          }
+        }
+      }
+
+      await usbDevice.claimInterface(ifaceNum);
+
+      // Si es chip CH340 (0x1A86), configura la velocidad a 9600 baudios
+      if (usbDevice.vendorId === 0x1A86) {
+        await usbDevice.controlTransferOut({
+          requestType: 'vendor', recipient: 'device', request: 0xA1, value: 0xC29C, index: 0xB2B9
+        });
+        await usbDevice.controlTransferOut({
+          requestType: 'vendor', recipient: 'device', request: 0x9A, value: 0x1312, index: 0xB202
+        });
+      }
+
+      alert("¡Arduino conectado con éxito por WebUSB!");
+    } catch (err) {
+      alert("Aviso: " + err.message);
     }
   });
 
   async function mandarArduino(msg) {
-    if (writer) {
-      const encoder = new TextEncoder();
-      await writer.write(encoder.encode(msg + "\n"));
+    if (usbDevice && usbDevice.opened) {
+      try {
+        const encoder = new TextEncoder();
+        const data = encoder.encode(msg + "\n");
+        await usbDevice.transferOut(endpointOut, data);
+      } catch (e) {
+        console.error("Error enviando:", e);
+      }
     }
   }
 
@@ -76,15 +115,15 @@
   });
 
   function detectarSena(lm) {
-    const indice  = lm.y < lm.y;
-    const medio   = lm.y < lm.y;
-    const anular  = lm.y < lm.y;
-    const menique = lm.y < lm.y;
-    const pulgar  = lm.x < lm.x;
+    const indice  = lm[8].y < lm[6].y;
+    const medio   = lm[12].y < lm[10].y;
+    const anular  = lm[16].y < lm[14].y;
+    const menique = lm[20].y < lm[18].y;
+    const pulgar  = lm[4].x < lm[3].x;
 
     if (indice && medio && anular && menique) return "ESPACIO";
     if (indice && medio && !anular && !menique && !pulgar) return "H";
-    if (Math.hypot(lm.x - lm.x, lm.y - lm.y) < 0.05 && medio) return "O";
+    if (Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) < 0.05 && medio) return "O";
     if (indice && !medio && !anular && !menique && pulgar) return "L";
     if (!indice && !medio && !anular && !menique && pulgar) return "A";
     if (!indice && !medio && !anular && !menique && !pulgar) return "E";
@@ -106,7 +145,7 @@
     ctx.drawImage(res.image, 0, 0, canvas.width, canvas.height);
 
     if (res.multiHandLandmarks && res.multiHandLandmarks.length > 0) {
-      const lm = res.multiHandLandmarks;
+      const lm = res.multiHandLandmarks[0];
       drawConnectors(ctx, lm, HAND_CONNECTIONS, { color: '#00e676', lineWidth: 3 });
       drawLandmarks(ctx, lm, { color: '#ff5252', lineWidth: 1 });
 
