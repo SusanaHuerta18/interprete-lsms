@@ -41,7 +41,7 @@
 
 <script>
   let usbDevice = null;
-  let endpointOut = 2;
+  let endpointOut = 4; // Endpoint típico de datos en Arduino Uno R3
   let textoTotal = "";
   let candidata = "";
   let inicioTiempo = 0;
@@ -52,50 +52,61 @@
   }
 
   async function conectarUSB() {
-    logEstado("Buscando dispositivos USB...");
+    logEstado("Buscando Arduino R3...");
     try {
-      if (!navigator.usb) {
-        logEstado("ERROR: Este navegador no soporta WebUSB. Ábrelo en Google Chrome.");
-        return;
-      }
-
-      // Sin filtros restrictivos para que muestre CUALQUIER placa conectada por OTG
       usbDevice = await navigator.usb.requestDevice({ filters: [] });
-      logEstado("Dispositivo elegido: " + (usbDevice.productName || "Arduino/USB") + " (ID: " + usbDevice.vendorId + ")");
-
       await usbDevice.open();
+
       if (usbDevice.configuration === null) {
         await usbDevice.selectConfiguration(1);
       }
 
       const interfaces = usbDevice.configuration.interfaces;
-      let ifaceNum = 0;
+      let reclamada = false;
+
+      // Recorre todas las interfaces buscando la de datos (evitando la bloqueada por Android)
       for (let iface of interfaces) {
         for (let alt of iface.alternates) {
           for (let ep of alt.endpoints) {
             if (ep.direction === 'out' && ep.type === 'bulk') {
-              ifaceNum = iface.interfaceNumber;
-              endpointOut = ep.endpointNumber;
+              try {
+                await usbDevice.claimInterface(iface.interfaceNumber);
+                endpointOut = ep.endpointNumber;
+                reclamada = true;
+                logEstado("Interfaz " + iface.interfaceNumber + " lista (EP: " + endpointOut + ")");
+                break;
+              } catch (e) {
+                // Si esta interfaz está ocupada por Android, intenta con la siguiente
+              }
             }
           }
+          if (reclamada) break;
         }
+        if (reclamada) break;
       }
 
-      await usbDevice.claimInterface(ifaceNum);
-
-      // Configuración de 9600 baudios si es chip CH340 (vendorId 6790 / 0x1A86)
-      if (usbDevice.vendorId === 0x1A86) {
-        await usbDevice.controlTransferOut({
-          requestType: 'vendor', recipient: 'device', request: 0xA1, value: 0xC29C, index: 0xB2B9
-        });
-        await usbDevice.controlTransferOut({
-          requestType: 'vendor', recipient: 'device', request: 0x9A, value: 0x1312, index: 0xB202
-        });
+      if (!reclamada) {
+        throw new Error("Android bloqueó el puerto USB. Cierra otras apps USB o desconecta y reconecta el OTG.");
       }
 
-      logEstado("✅ ¡CONECTADO! Listo para enviar a la LCD.");
+      // Configura 9600 baudios estándar CDC ACM (para Arduino Uno R3 original)
+      try {
+        // Activa DTR/RTS (SET_CONTROL_LINE_STATE)
+        await usbDevice.controlTransferOut({
+          requestType: 'class', recipient: 'interface', request: 0x22, value: 0x03, index: 0
+        });
+        // 9600 baudios, 8N1 (SET_LINE_CODING)
+        const lineCoding = new Uint8Array([0x80, 0x25, 0x00, 0x00, 0x00, 0x00, 0x08]);
+        await usbDevice.controlTransferOut({
+          requestType: 'class', recipient: 'interface', request: 0x20, value: 0x00, index: 0
+        }, lineCoding);
+      } catch (e) {
+        // Ignora si el controlador no requiere controlTransfer en interfaz 0
+      }
+
+      logEstado("✅ ¡CONECTADO AL ARDUINO R3! Presiona Probar HOLA.");
     } catch (err) {
-      logEstado("❌ Error: " + err.message);
+      logEstado("❌ " + err.message);
     }
   }
 
@@ -110,7 +121,7 @@
         logEstado("❌ Error al enviar: " + e.message);
       }
     } else {
-      logEstado("⚠️ Primero conecta el Arduino con el botón verde.");
+      logEstado("⚠️ Primero conecta el Arduino.");
     }
   }
 
