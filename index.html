@@ -43,7 +43,8 @@
   const ESPERA_MS = 1200;
 
   // Usa WebSerial nativo si es PC, o WebUSB Polyfill si es Chrome Android
-  const serialAPI = navigator.serial || (window.WebSerialPolyfill && window.WebSerialPolyfill.serial);
+  const serialAPI = window.WebSerialPolyfill.serial;
+
 
   document.getElementById('btnOTG').addEventListener('click', async () => {
     try {
