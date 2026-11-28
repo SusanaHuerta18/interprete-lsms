@@ -7,6 +7,8 @@
   <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
   <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
   <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
+  <!-- Polyfill oficial de Google para usar Serial por WebUSB en Chrome Android -->
+  <script src="https://jsdelivr.net"></script>
   <style>
     body { font-family: Arial, sans-serif; background: #121212; color: #fff; text-align: center; padding: 15px; margin: 0; }
     video { display: none; }
@@ -40,14 +42,22 @@
   let inicioTiempo = 0;
   const ESPERA_MS = 1200;
 
+  // Usa WebSerial nativo si es PC, o WebUSB Polyfill si es Chrome Android
+  const serialAPI = navigator.serial || (window.WebSerialPolyfill && window.WebSerialPolyfill.serial);
+
   document.getElementById('btnOTG').addEventListener('click', async () => {
     try {
-      port = await navigator.serial.requestPort();
+      if (!serialAPI) {
+        alert("Tu navegador no soporta USB OTG. Usa Google Chrome actualizado.");
+        return;
+      }
+      // Pide permiso para cualquier dispositivo USB conectado por OTG
+      port = await serialAPI.requestPort();
       await port.open({ baudRate: 9600 });
       writer = port.writable.getWriter();
-      alert("¡Conectado al Arduino Uno!");
+      alert("¡Arduino Uno conectado por OTG!");
     } catch (e) {
-      alert("Error OTG: " + e);
+      alert("Error OTG: " + e.message);
     }
   });
 
@@ -65,15 +75,15 @@
   });
 
   function detectarSena(lm) {
-    const indice  = lm[8].y < lm[6].y;
-    const medio   = lm[12].y < lm[10].y;
-    const anular  = lm[16].y < lm[14].y;
-    const menique = lm[20].y < lm[18].y;
-    const pulgar  = lm[4].x < lm[3].x;
+    const indice  = lm.y < lm.y;
+    const medio   = lm.y < lm.y;
+    const anular  = lm.y < lm.y;
+    const menique = lm.y < lm.y;
+    const pulgar  = lm.x < lm.x;
 
     if (indice && medio && anular && menique) return "ESPACIO";
     if (indice && medio && !anular && !menique && !pulgar) return "H";
-    if (Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) < 0.05 && medio) return "O";
+    if (Math.hypot(lm.x - lm.x, lm.y - lm.y) < 0.05 && medio) return "O";
     if (indice && !medio && !anular && !menique && pulgar) return "L";
     if (!indice && !medio && !anular && !menique && pulgar) return "A";
     if (!indice && !medio && !anular && !menique && !pulgar) return "E";
@@ -95,7 +105,7 @@
     ctx.drawImage(res.image, 0, 0, canvas.width, canvas.height);
 
     if (res.multiHandLandmarks && res.multiHandLandmarks.length > 0) {
-      const lm = res.multiHandLandmarks[0];
+      const lm = res.multiHandLandmarks;
       drawConnectors(ctx, lm, HAND_CONNECTIONS, { color: '#00e676', lineWidth: 3 });
       drawLandmarks(ctx, lm, { color: '#ff5252', lineWidth: 1 });
 
